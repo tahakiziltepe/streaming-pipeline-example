@@ -1,0 +1,83 @@
+services:
+  zookeeper:
+    image: wurstmeister/zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    networks:
+      - data-network
+      
+  kafka:
+    image: wurstmeister/kafka
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_ADVERTISED_HOST_NAME: kafka
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_CREATE_TOPICS: "click-events:1:1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - data-network
+    depends_on:
+      - zookeeper
+
+  log-generator:
+    image: python:3.12-slim
+    container_name: log-generator
+    volumes:
+      - ./log_generator.py:/app/log_generator.py
+      - log-data:/data
+    environment:
+      - LOG_FILE=/data/access.log
+    working_dir: /app
+    command: python -u log_generator.py
+    networks:
+      - data-network
+
+  flume:
+    image: probablyfine/flume:2.0.0
+    container_name: flume
+    depends_on:
+      - kafka
+      - log-generator
+    networks:
+      - data-network
+    volumes:
+      - ./flume.conf:/opt/flume-config/flume.conf
+      - log-data:/var/log/generated_logs
+    environment:
+      - FLUME_AGENT_NAME=agent1
+      - FLUME_CONF_FILE=/opt/flume-config/flume.conf
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo "Flume başlatılıyor (Kafka'nın hazır olması bekleniyor)..."
+        sleep 20
+        /opt/java/bin/java -Xmx512m -Dflume.root.logger=INFO,console -cp '/opt/flume-config:/opt/flume/lib/*:/lib/*' org.apache.flume.node.Application -f /opt/flume-config/flume.conf -n agent1
+
+  spark:
+    image: apache/spark:3.5.3-python3
+    container_name: spark
+    user: root
+    depends_on:
+      - kafka
+    networks:
+      - data-network
+    volumes:
+      - ./spark_consumer.py:/app/spark_consumer.py
+    command: >
+      /opt/spark/bin/spark-submit
+        --master local[*]
+        --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3
+        /app/spark_consumer.py
+
+volumes:
+  log-data:
+
+networks:
+  data-network:
+    driver: bridge
